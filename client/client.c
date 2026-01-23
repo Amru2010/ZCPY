@@ -25,13 +25,20 @@ void sanitize_filename(char *dst, const char *src)
     }
 }
 
-int main(void)
+int main(int argc, char *argv[])
 {
+    if (argc != 2) {
+        fprintf(stderr, "Usage: %s <server_ip>\n", argv[0]);
+        return 1;
+    }
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) { perror("socket"); return 1; }
 
     struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(PORT) };
-    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    if (inet_pton(AF_INET, argv[1], &addr.sin_addr) <= 0) {
+        fprintf(stderr, "Invalid IP address: %s\n", argv[1]);
+        return 1;
+    }
 
     if (connect(sfd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         perror("connect");
@@ -62,13 +69,19 @@ int main(void)
         return 1;
     }
 
+    char raw_name[65] = {0};
+    memcpy(raw_name, hdr.filename, 64);
     // SANITIZE the filename to avoid ../../ type of attacks get the basename
     char filename[65] = {0};
-    sanitize_filename(filename, hdr.filename);
+    sanitize_filename(filename, raw_name);
 
-    printf("Incoming file: %s (%lu bytes)\n", filename, (unsigned long)file_size);
+    // temp file till the download is complete then the will change name atomically and remove .part
+    char temp_filename[128];
+    snprintf(temp_filename, sizeof(temp_filename), ".%s.part", filename);
 
-    int out_fd = open(filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    printf("Downloading: %s -> %s (%lu bytes)\n", filename, temp_filename, file_size);
+
+    int out_fd = open(temp_filename, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (out_fd < 0) {
         perror("open output file");
         close(sfd);
@@ -89,13 +102,21 @@ int main(void)
     /* ---- Zero-Copy Transfer ---- */
     long received_bytes = stream_socket_to_file(out_fd, sfd, file_size);
 
-    if (received_bytes == (long)file_size) {
-        printf("Client: File received successfully (%ld bytes).\n", received_bytes);
-    } else {
-        fprintf(stderr, "Client: Incomplete (%ld / %lu bytes).\n", received_bytes, file_size);
-    }
+    close(out_fd); 
 
-    close(out_fd);
+    if (received_bytes == (long)file_size) {
+        // atomic renaming of filename
+        if (rename(temp_filename, filename) < 0) {
+            perror("Final rename failed");
+            return 1;
+        }
+        printf("Success: Saved as '%s'\n", filename);
+    } else {
+        fprintf(stderr, "Error: Incomplete transfer (%ld/%lu). Partial file kept at '%s'\n", 
+                received_bytes, file_size, temp_filename);
+        // Optional: unlink(temp_filename); // to delete garbage
+        return 1;
+    }
     close(sfd);
     return 0;
 }

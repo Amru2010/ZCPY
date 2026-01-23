@@ -8,3 +8,5 @@ asm_receivefile:
     mov r10, rcx     ; R10 is 4th arg for x86-64 syscalls
     syscall          ; RAX contains bytes moved or -errno
     ret
+
+section .note.GNU-stack noalloc noexec nowrite progbits
